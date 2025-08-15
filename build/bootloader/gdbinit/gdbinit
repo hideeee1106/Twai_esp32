@@ -1,0 +1,2 @@
+source /home/s4552/CLionProjects/esp32twai/build/bootloader/gdbinit/symbols
+source /home/s4552/CLionProjects/esp32twai/build/bootloader/gdbinit/connect

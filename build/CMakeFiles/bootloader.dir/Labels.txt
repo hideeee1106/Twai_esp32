@@ -1,0 +1,13 @@
+# Target labels
+ bootloader
+# Source files and their labels
+/home/s4552/CLionProjects/esp32twai/build/CMakeFiles/bootloader
+/home/s4552/CLionProjects/esp32twai/build/CMakeFiles/bootloader.rule
+/home/s4552/CLionProjects/esp32twai/build/CMakeFiles/bootloader-complete.rule
+/home/s4552/CLionProjects/esp32twai/build/bootloader-prefix/src/bootloader-stamp/bootloader-build.rule
+/home/s4552/CLionProjects/esp32twai/build/bootloader-prefix/src/bootloader-stamp/bootloader-configure.rule
+/home/s4552/CLionProjects/esp32twai/build/bootloader-prefix/src/bootloader-stamp/bootloader-download.rule
+/home/s4552/CLionProjects/esp32twai/build/bootloader-prefix/src/bootloader-stamp/bootloader-install.rule
+/home/s4552/CLionProjects/esp32twai/build/bootloader-prefix/src/bootloader-stamp/bootloader-mkdir.rule
+/home/s4552/CLionProjects/esp32twai/build/bootloader-prefix/src/bootloader-stamp/bootloader-patch.rule
+/home/s4552/CLionProjects/esp32twai/build/bootloader-prefix/src/bootloader-stamp/bootloader-update.rule

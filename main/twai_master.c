@@ -23,6 +23,7 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "driver/twai.h"
+#include <math.h>  // 提供fabsf()等数学函数
 
 /* ------------------------- 宏定义 ------------------------- */
 
@@ -324,32 +325,33 @@ esp_err_t reboot() {
  */
 void twai_receive_task(void *pvParameters) {
     MotorStatus *status = (MotorStatus *)pvParameters;  // 获取状态指针
-    // TickType_t last_print_time = 0;  // 上次打印时间
+    TickType_t last_print_time = 0;  // 上次打印时间
     static uint8_t last_life = 255;  // 上次心跳的Life值，初始化为255（表示未接收）
     while (1) {
         twai_message_t rx_msg;
         // 接收CAN消息，超时100ms
-        if (twai_receive(&rx_msg, pdMS_TO_TICKS(100)) == ESP_OK) {
+        if (twai_receive(&rx_msg, pdMS_TO_TICKS(1000)) == ESP_OK) {
             // 每秒打印一次状态（调试用，当前注释掉）
-            /*
+            
             TickType_t current_time = xTaskGetTickCount();
             if ((current_time - last_print_time) >= pdMS_TO_TICKS(1000)) {
-                ESP_LOGI(EXAMPLE_TAG, "Combined Data (every 1s):");
-                ESP_LOGI(EXAMPLE_TAG, "  Axis_Error: 0x%08X", status->axis_error);
-                ESP_LOGI(EXAMPLE_TAG, "  Axis_State: %u", status->axis_state);
-                ESP_LOGI(EXAMPLE_TAG, "  Flags: motor_error=%d, encoder_error=%d, controller_error=%d, system_error=%d, trajectory_done=%d",
-                         (status->flags & 0x01) != 0, (status->flags & 0x02) != 0, (status->flags & 0x04) != 0,
-                         (status->flags & 0x08) != 0, (status->flags & 0x80) != 0);
-                ESP_LOGI(EXAMPLE_TAG, "  Reserved: 0x%02X", status->reserved);
-                ESP_LOGI(EXAMPLE_TAG, "  Life: %u", status->life);
+                // ESP_LOGI(EXAMPLE_TAG, "Combined Data (every 1s):");
+                // ESP_LOGI(EXAMPLE_TAG, "  Axis_Error: 0x%08X", status->axis_error);
+                // ESP_LOGI(EXAMPLE_TAG, "  Axis_State: %u", status->axis_state);
+                // ESP_LOGI(EXAMPLE_TAG, "  Flags: motor_error=%d, encoder_error=%d, controller_error=%d, system_error=%d, trajectory_done=%d",
+                        //  (status->flags & 0x01) != 0, (status->flags & 0x02) != 0, (status->flags & 0x04) != 0,
+                        //  (status->flags & 0x08) != 0, (status->flags & 0x80) != 0);
+                // ESP_LOGI(EXAMPLE_TAG, "  Reserved: 0x%02X", status->reserved);
+                // ESP_LOGI(EXAMPLE_TAG, "  Life: %u", status->life);
                 ESP_LOGI(EXAMPLE_TAG, "  Pos_Estimate: %.2f rev", status->pos_estimate);
                 ESP_LOGI(EXAMPLE_TAG, "  Vel_Estimate: %.2f rev/s", status->vel_estimate);
                 ESP_LOGI(EXAMPLE_TAG, "  Iq_Setpoint: %f A", status->iq_setpoint);
                 ESP_LOGI(EXAMPLE_TAG, "  Iq_Measured: %f A", status->iq_measured);
-                ESP_LOGI(EXAMPLE_TAG, "  Living: %d", status->lives);
+                // ESP_LOGI(EXAMPLE_TAG, "  Living: %d", status->living);
+                ESP_LOGI("MotorStatus", "--------------------------------------------------");
                 last_print_time = current_time;
             }
-            */
+            
 
             // 加锁保护全局状态
             xSemaphoreTake(motor_status_mutex, portMAX_DELAY);
@@ -488,138 +490,58 @@ static void twai_transmit_task(void *arg) {
         ESP_LOGE("MotorStatus", "获取电机状态失败，错误码: %s", esp_err_to_name(ret));
     }
 
-    // 设置力矩目标值
-    ret = set_input_torque(0.5);
-    if (ret == ESP_OK) {
-        ESP_LOGI(EXAMPLE_TAG, "力矩设置成功");
+  
+    while (1) {
+        // 1. 获取当前状态（带错误检查）
+        if (get_current_motor_status(&current_status) != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+
+        // 2. 速度监控与力矩控制
+        if (fabsf(current_status.vel_estimate) > 3) {
+            ESP_LOGI("CONTROL", "检测到有推动力，速度=%.2frev/s",current_status.vel_estimate);            
+            float new_torque = (current_status.vel_estimate > 0) ? 0.5f : -0.5f;
+            float initial_pos = current_status.pos_estimate;
+            // 执行力矩命令
+
+            if (set_input_torque(new_torque) == ESP_OK) {
+                ESP_LOGI("CONTROL", "已施加力矩: %.2fNm (速度: %.2frev/s)", new_torque, current_status.vel_estimate);
+                // 位置监控循环（带状态更新）
+                while (1) {
+                    // ✅ 关键修复：每次循环都更新状态
+                    if (get_current_motor_status(&current_status) != ESP_OK) {
+                        vTaskDelay(pdMS_TO_TICKS(10));
+                        continue;
+                    }
+                    
+                    float pos_change = fabsf(current_status.pos_estimate - initial_pos);
+                    ESP_LOGI("POSITION", "位置变化: %.2f/10.0 rev", pos_change);
+                    
+                    // 停止条件检查
+                    if (pos_change >= 3.0f) {
+                        set_input_torque(0.0f);
+                        ESP_LOGI("STOP", "已达到位置限制(%.2f rev)", pos_change);
+                    //没有负载的情况下使用
+                        vTaskDelay(pdMS_TO_TICKS(1500));  
+                        break;
+                    }
+                    
+                    vTaskDelay(pdMS_TO_TICKS(50)); // 50ms监控周期
+                }
+
+            
+            }
+        } 
+        else {
+            // 低速时维持零力矩
+            if (fabsf(current_status.iq_setpoint) > 0.01f) {
+                set_input_torque(0.0f);
+            }
+            vTaskDelay(pdMS_TO_TICKS(100)); // 低速时降低检测频率
+        }
+
     }
-
-    // 等待5秒，观察力矩控制效果
-    vTaskDelay(pdMS_TO_TICKS(5000));
-
-    // 获取力矩设置后的状态
-    ret = get_current_motor_status(&current_status);
-    if (ret == ESP_OK) {
-        ESP_LOGI("MotorStatus", "--------------------- 电机状态 ---------------------");
-        ESP_LOGI("MotorStatus", "错误码（axis_error）: 0x%08X", current_status.axis_error);
-        ESP_LOGI("MotorStatus", "当前状态（axis_state）: %u", current_status.axis_state);
-        ESP_LOGI("MotorStatus", "标志位（flags）: 电机错误=%d, 编码器错误=%d, 控制器错误=%d, 系统错误=%d, 轨迹完成=%d",
-                 (current_status.flags & 0x01) ? 1 : 0,
-                 (current_status.flags & 0x02) ? 1 : 0,
-                 (current_status.flags & 0x04) ? 1 : 0,
-                 (current_status.flags & 0x08) ? 1 : 0,
-                 (current_status.flags & 0x80) ? 1 : 0);
-        ESP_LOGI("MotorStatus", "保留字段（reserved）: 0x%02X", current_status.reserved);
-        ESP_LOGI("MotorStatus", "心跳计数（life）: %u", current_status.life);
-        ESP_LOGI("MotorStatus", "位置估计值（pos_estimate）: %.2f rev", current_status.pos_estimate);
-        ESP_LOGI("MotorStatus", "速度估计值（vel_estimate）: %.2f rev/s", current_status.vel_estimate);
-        ESP_LOGI("MotorStatus", "电流设定值（iq_setpoint）: %.2f A", current_status.iq_setpoint);
-        ESP_LOGI("MotorStatus", "电流测量值（iq_measured）: %.2f A", current_status.iq_measured);
-        ESP_LOGI("MotorStatus", "通信状态（living）: %d", current_status.living);
-        ESP_LOGI("MotorStatus", "--------------------------------------------------");
-    } else {
-        ESP_LOGE("MotorStatus", "获取电机状态失败，错误码: %s", esp_err_to_name(ret));
-    }
-
-    // 发送紧急停机指令
-    ret = estop();
-    if (ret == ESP_OK) {
-        ESP_LOGI(EXAMPLE_TAG, "紧急停机成功");
-    }
-
-    // 等待2秒，观察停机状态
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    // 获取停机后的状态
-    ret = get_current_motor_status(&current_status);
-    if (ret == ESP_OK) {
-        ESP_LOGI("MotorStatus", "--------------------- 电机状态 ---------------------");
-        ESP_LOGI("MotorStatus", "错误码（axis_error）: 0x%08X", current_status.axis_error);
-        ESP_LOGI("MotorStatus", "当前状态（axis_state）: %u", current_status.axis_state);
-        ESP_LOGI("MotorStatus", "标志位（flags）: 电机错误=%d, 编码器错误=%d, 控制器错误=%dHome, 系统错误=%d, 轨迹完成=%d",
-                 (current_status.flags & 0x01) ? 1 : 0,
-                 (current_status.flags & 0x02) ? 1 : 0,
-                 (current_status.flags & 0x04) ? 1 : 0,
-                 (current_status.flags & 0x08) ? 1 : 0,
-                 (current_status.flags & 0x80) ? 1 : 0);
-        ESP_LOGI("MotorStatus", "保留字段（reserved）: 0x%02X", current_status.reserved);
-        ESP_LOGI("MotorStatus", "心跳计数（life）: %u", current_status.life);
-        ESP_LOGI("MotorStatus", "位置估计值（pos_estimate）: %.2f rev", current_status.pos_estimate);
-        ESP_LOGI("MotorStatus", "速度估计值（vel_estimate）: %.2f rev/s", current_status.vel_estimate);
-        ESP_LOGI("MotorStatus", "电流设定值（iq_setpoint）: %.2f A", current_status.iq_setpoint);
-        ESP_LOGI("MotorStatus", "电流测量值（iq_measured）: %.2f A", current_status.iq_measured);
-        ESP_LOGI("MotorStatus", "通信状态（living）: %d", current_status.living);
-        ESP_LOGI("MotorStatus", "--------------------------------------------------");
-    } else {
-        ESP_LOGE("MotorStatus", "获取电机状态失败，错误码: %s", esp_err_to_name(ret));
-    }
-
-    // 清除所有错误
-    ret = clear_errors();
-    if (ret == ESP_OK) {
-        ESP_LOGI(EXAMPLE_TAG, "错误清除成功");
-    }
-
-    // 等待1秒，观察错误清除效果
-    vTaskDelay(pdMS_TO_TICKS(1000));
-
-    // 获取错误清除后的状态
-    ret = get_current_motor_status(&current_status);
-    if (ret == ESP_OK) {
-        ESP_LOGI("MotorStatus", "--------------------- 电机状态 ---------------------");
-        ESP_LOGI("MotorStatus", "错误码（axis_error）: 0x%08X", current_status.axis_error);
-        ESP_LOGI("MotorStatus", "当前状态（axis_state）: %u", current_status.axis_state);
-        ESP_LOGI("MotorStatus", "标志位（flags）: 电机错误=%d, 编码器错误=%d, 控制器错误=%d, 系统错误=%d, 轨迹完成=%d",
-                 (current_status.flags & 0x01) ? 1 : 0,
-                 (current_status.flags & 0x02) ? 1 : 0,
-                 (current_status.flags & 0x04) ? 1 : 0,
-                 (current_status.flags & 0x08) ? 1 : 0,
-                 (current_status.flags & 0x80) ? 1 : 0);
-        ESP_LOGI("MotorStatus", "保留字段（reserved）: 0x%02X", current_status.reserved);
-        ESP_LOGI("MotorStatus", "心跳计数（life）: %u", current_status.life);
-        ESP_LOGI("MotorStatus", "位置估计值（pos_estimate）: %.2f rev", current_status.pos_estimate);
-        ESP_LOGI("MotorStatus", "速度估计值（vel_estimate）: %.2f rev/s", current_status.vel_estimate);
-        ESP_LOGI("MotorStatus", "电流设定值（iq_setpoint）: %.2f A", current_status.iq_setpoint);
-        ESP_LOGI("MotorStatus", "电流测量值（iq_measured）: %.2f A", current_status.iq_measured);
-        ESP_LOGI("MotorStatus", "通信状态（living）: %d", current_status.living);
-        ESP_LOGI("MotorStatus", "--------------------------------------------------");
-    } else {
-        ESP_LOGE("MotorStatus", "获取电机状态失败，错误码: %s", esp_err_to_name(ret));
-    }
-
-    // 触发电机重启
-    ret = reboot();
-    if (ret == ESP_OK) {
-        ESP_LOGI(EXAMPLE_TAG, "重启成功");
-    }
-
-    // 等待1秒，观察重启效果
-    vTaskDelay(pdMS_TO_TICKS(1000));
-
-    // 获取重启后的状态
-    ret = get_current_motor_status(&current_status);
-    if (ret == ESP_OK) {
-        ESP_LOGI("MotorStatus", "--------------------- 电机状态 ---------------------");
-        ESP_LOGI("MotorStatus", "错误码（axis_error）: 0x%08X", current_status.axis_error);
-        ESP_LOGI("MotorStatus", "当前状态（axis_state）: %u", current_status.axis_state);
-        ESP_LOGI("MotorStatus", "标志位（flags）: 电机错误=%d, 编码器错误=%d, 控制器错误=%d, 系统错误=%d, 轨迹完成=%d",
-                 (current_status.flags & 0x01) ? 1 : 0,
-                 (current_status.flags & 0x02) ? 1 : 0,
-                 (current_status.flags & 0x04) ? 1 : 0,
-                 (current_status.flags & 0x08) ? 1 : 0,
-                 (current_status.flags & 0x80) ? 1 : 0);
-        ESP_LOGI("MotorStatus", "保留字段（reserved）: 0x%02X", current_status.reserved);
-        ESP_LOGI("MotorStatus", "心跳计数（life）: %u", current_status.life);
-        ESP_LOGI("MotorStatus", "位置估计值（pos_estimate）: %.2f rev", current_status.pos_estimate);
-        ESP_LOGI("MotorStatus", "速度估计值（vel_estimate）: %.2f rev/s", current_status.vel_estimate);
-        ESP_LOGI("MotorStatus", "电流设定值（iq_setpoint）: %.2f A", current_status.iq_setpoint);
-        ESP_LOGI("MotorStatus", "电流测量值（iq_measured）: %.2f A", current_status.iq_measured);
-        ESP_LOGI("MotorStatus", "通信状态（living）: %d", current_status.living);
-        ESP_LOGI("MotorStatus", "--------------------------------------------------");
-    } else {
-        ESP_LOGE("MotorStatus", "获取电机状态失败，错误码: %s", esp_err_to_name(ret));
-    }
-
     vTaskDelete(NULL);  // 任务结束，自我删除
 }
 

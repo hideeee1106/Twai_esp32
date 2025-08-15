@@ -1,0 +1,2 @@
+source /home/s4552/CLionProjects/esp32twai/build/gdbinit/symbols
+source /home/s4552/CLionProjects/esp32twai/build/gdbinit/connect
